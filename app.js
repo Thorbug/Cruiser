@@ -13,7 +13,8 @@ const icons = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   pencil: '<path d="m13 6 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14l-1 6Z"/>',
   trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>',
-  download: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>'
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>',
+  share: '<path d="M12 15V3m-4 4 4-4 4 4M8 11H5v10h14V11h-3"/>'
 };
 const $ = id => document.getElementById(id);
 function icon(element, name) {
@@ -362,7 +363,9 @@ function renderHistory() {
     }
   }
   const all = location.hash === '#fahrten';
-  $('export').disabled = trips.length === 0;
+  for (const id of ['excel-download', 'excel-share', 'export']) {
+    $(id).disabled = trips.length === 0;
+  }
   const list = $('trip-list');
   list.replaceChildren();
   if (!trips.length) {
@@ -440,21 +443,66 @@ function csvCell(value) {
   const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
   return '"' + safe.replaceAll('"', '""') + '"';
 }
-$('export').addEventListener('click', () => {
-  const trips = read(localStorage, historyKey, []);
-  const rows = [['Projekt', 'Abfahrt', 'Ankunft', 'Kilometer', 'Fahrtdauer', 'GPS-Status']];
-  for (const trip of trips) {
-    rows.push([trip.project, dateTime.format(trip.start), dateTime.format(trip.end),
-      trip.segments ? (trip.meters / 1000).toFixed(2).replace('.', ',') : '',
-      duration(trip.end - trip.start), trip.segments ? (trip.gaps ? 'GPS-Lücken' : 'Erfasst') : 'Nicht erfasst']);
-  }
-  const file = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+function exportMessage(text) {
+  const notice = $('export-feedback');
+  notice.textContent = text;
+  notice.hidden = !text;
+}
+function downloadExport(file, filename) {
   const url = URL.createObjectURL(file);
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'cruiser-reiseabrechnung.csv';
+  link.download = filename;
+  document.body.append(link);
   link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+function exportExcel(share) {
+  exportMessage('');
+  const trips = read(localStorage, historyKey, []);
+  if (!trips.length) return;
+  let file;
+  try {
+    file = createTripWorkbook(trips);
+  } catch {
+    exportMessage('Die Excel-Datei konnte nicht erstellt werden. Du kannst deine Fahrten als CSV exportieren.');
+    return;
+  }
+  if (share) {
+    shareExcel(file);
+  } else {
+    downloadExport(file, file.name);
+  }
+}
+async function shareExcel(file) {
+  const data = { files: [file] };
+  try {
+    if (navigator.canShare?.(data)) {
+      await navigator.share(data);
+      return;
+    }
+  } catch (error) {
+    if (error.name === 'AbortError') return;
+    exportMessage('Teilen ist gerade nicht möglich. Lade die Excel-Datei herunter und hänge sie in deiner Mail-App an.');
+    return;
+  }
+  downloadExport(file, file.name);
+  exportMessage('Die Excel-Datei wurde zum Download bereitgestellt. Du kannst sie in deiner Mail-App anhängen.');
+}
+$('excel-download').addEventListener('click', () => exportExcel(false));
+$('excel-share').addEventListener('click', () => exportExcel(true));
+$('export').addEventListener('click', () => {
+  exportMessage('');
+  const trips = read(localStorage, historyKey, []);
+  const rows = [tripHeaders];
+  for (const trip of trips) {
+    rows.push([trip.project, dateTime.format(trip.start), dateTime.format(trip.end),
+      trip.segments ? (trip.meters / 1000).toFixed(2).replace('.', ',') : '',
+      duration(trip.end - trip.start), tripGpsStatus(trip)]);
+  }
+  const file = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  downloadExport(file, 'cruiser-reiseabrechnung.csv');
 });
 $('trip-form').addEventListener('submit', event => {
   event.preventDefault();

@@ -6,8 +6,9 @@
 <meta name="theme-color" content="#172623">
 <meta name="apple-mobile-web-app-title" content="Cruiser">
 <title>Cruiser · Reiseabrechnung</title>
-<link rel="stylesheet" href="style.css">
-<script defer src="app.js"></script>
+<link rel="stylesheet" href="style.css?v=excel">
+<script defer src="xlsx.js"></script>
+<script defer src="app.js?v=excel"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -52,7 +53,15 @@
     </div>
   </section>
   <section id="history" class="history" aria-labelledby="history-title">
-    <div class="history-head"><div><h2 id="history-title" tabindex="-1">Letzte Fahrten</h2><p id="history-description">Deine aufgezeichneten Fahrten im Überblick.</p></div><button id="export" class="secondary" disabled><span data-icon="download"></span> CSV exportieren</button></div>
+    <div class="history-head">
+      <div><h2 id="history-title" tabindex="-1">Letzte Fahrten</h2><p id="history-description">Deine aufgezeichneten Fahrten im Überblick.</p></div>
+      <div class="history-exports">
+        <button id="excel-download" class="secondary" type="button" disabled><span data-icon="download"></span> Excel herunterladen</button>
+        <button id="excel-share" class="secondary" type="button" disabled><span data-icon="share"></span> Excel teilen</button>
+        <button id="export" class="secondary" type="button" disabled>CSV exportieren</button>
+      </div>
+    </div>
+    <p id="export-feedback" role="status" hidden></p>
     <div class="card" id="trip-list"></div>
   </section>
 </div>
