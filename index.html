@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#172623">
+<meta name="apple-mobile-web-app-title" content="Cruiser">
+<title>Cruiser · Reiseabrechnung</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="#fahrt"><span class="brand-icon" data-icon="route"></span><span>Cruiser<small>Reiseabrechnung</small></span></a>
+  <nav aria-label="Hauptnavigation">
+    <a href="#fahrt" data-nav="fahrt"><span data-icon="navigation"></span> Fahrt erfassen</a>
+    <a href="#fahrten" data-nav="fahrten"><span data-icon="list"></span> Meine Fahrten</a>
+  </nav>
+  <div class="privacy"><span data-icon="lock"></span> Lokal gespeichert</div>
+</aside>
+<main>
+<header class="top"><span>Fahrtenbuch</span><span id="today"></span></header>
+<div class="content">
+  <section id="tracking">
+    <div class="intro"><h1>Fahrt erfassen</h1><p>Projekt wählen, losfahren und Kilometer automatisch erfassen.</p></div>
+    <div class="dashboard">
+      <section class="card controls" aria-labelledby="trip-title">
+        <div class="card-head"><span class="glyph" data-icon="car"></span><h2 id="trip-title">Neue Fahrt</h2></div>
+        <form id="trip-form">
+          <label for="project">Projektname</label>
+          <div class="field"><span data-icon="folder"></span><input id="project" placeholder="z. B. Kundenbesuch Berlin" maxlength="120" required></div>
+          <div class="times">
+            <div><span class="time-label"><i></i> Abfahrt</span><strong id="departure">–:–</strong></div>
+            <div><span class="time-label"><i></i> Ankunft</span><strong id="arrival">–:–</strong></div>
+          </div>
+          <button type="submit" class="primary" id="trip-button"><span id="action-icon" data-icon="play"></span><span id="action-text">Fahrt starten</span></button>
+          <p id="feedback" role="status" hidden></p>
+        </form>
+      </section>
+      <section class="card route" aria-labelledby="route-title">
+        <div class="route-head"><div class="card-head"><span class="glyph" data-icon="pin"></span><h2 id="route-title">GPS-Strecke</h2></div><span class="status" id="gps-status"><i></i><span>GPS bereit</span></span></div>
+        <div class="map" id="map">
+          <canvas id="route-canvas" aria-label="Verlauf der aufgezeichneten GPS-Strecke"></canvas>
+          <div class="map-marker" id="map-marker"><span data-icon="navigation"></span></div>
+          <span class="map-caption" id="map-caption">Streckenansicht</span>
+        </div>
+        <div class="stats">
+          <div><span><span data-icon="route"></span> Strecke</span><strong id="distance">0,00 <small>km</small></strong></div>
+          <div><span><span data-icon="clock"></span> Fahrtdauer</span><strong id="duration">00:00:00</strong></div>
+        </div>
+      </section>
+    </div>
+  </section>
+  <section id="history" class="history" aria-labelledby="history-title">
+    <div class="history-head"><div><h2 id="history-title" tabindex="-1">Letzte Fahrten</h2><p id="history-description">Deine aufgezeichneten Fahrten im Überblick.</p></div><button id="export" class="secondary" disabled><span data-icon="download"></span> CSV exportieren</button></div>
+    <div class="card" id="trip-list"></div>
+  </section>
+</div>
+</main>
+<dialog id="edit-trip" aria-labelledby="edit-title">
+  <form id="edit-form">
+    <h2 id="edit-title">Projektname bearbeiten</h2>
+    <label for="edit-project">Projektname</label>
+    <div class="field"><input id="edit-project" maxlength="120" required autofocus></div>
+    <p id="edit-feedback" role="status" hidden></p>
+    <div class="edit-actions">
+      <button type="button" class="secondary" id="edit-cancel">Abbrechen</button>
+      <button type="submit" class="primary">Speichern</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="delete-trip" aria-labelledby="delete-title" aria-describedby="delete-description">
+  <form id="delete-form">
+    <h2 id="delete-title">Fahrt löschen?</h2>
+    <p id="delete-description"></p>
+    <p id="delete-feedback" role="status" hidden></p>
+    <div class="edit-actions">
+      <button type="button" class="secondary" id="delete-cancel" autofocus>Abbrechen</button>
+      <button type="submit" class="primary danger">Fahrt löschen</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

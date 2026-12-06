@@ -1,0 +1,493 @@
+'use strict';
+
+const icons = {
+  route: '<circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h8a3 3 0 0 0 0-6H8a3 3 0 0 1 0-6h8"/>',
+  navigation: '<path d="m3 11 18-8-8 18-2-8-8-2Z"/>',
+  list: '<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3"/>',
+  car: '<path d="m5 11 2-5h10l2 5M5 18v2m14-2v2M7 14h1m8 0h1"/><rect x="3" y="11" width="18" height="7" rx="2"/>',
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
+  play: '<path d="m8 5 12 7-12 7Z" fill="currentColor"/>',
+  stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>',
+  pin: '<path d="M19 10c0 5-7 11-7 11S5 15 5 10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  pencil: '<path d="m13 6 5 5M4 20l5-1L20 8a2 2 0 0 0-5-5L4 14l-1 6Z"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/>',
+  download: '<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>'
+};
+const $ = id => document.getElementById(id);
+function icon(element, name) {
+  element.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + icons[name] + '</svg>';
+}
+document.querySelectorAll('[data-icon]').forEach(element => icon(element, element.dataset.icon));
+
+// Keep the original keys so the rename preserves existing trips on this origin.
+const historyKey = 'fahrspur.trips.v1';
+const activeKey = 'fahrspur.active.v1';
+const project = $('project');
+const editDialog = $('edit-trip');
+const editProject = $('edit-project');
+const editFeedback = $('edit-feedback');
+const deleteDialog = $('delete-trip');
+const deleteFeedback = $('delete-feedback');
+const gps = $('gps-status');
+const feedback = $('feedback');
+const number = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const time = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
+const shortDate = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short' });
+const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+let active = read(sessionStorage, activeKey, null);
+let lastTrip = null;
+let watchId = null;
+let wakeLock = null;
+let storageWarning = false;
+let editTripId = null;
+let deleteTripId = null;
+
+function read(storage, key, fallback) {
+  try {
+    return JSON.parse(storage.getItem(key)) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+function checkpoint() {
+  try {
+    if (active) sessionStorage.setItem(activeKey, JSON.stringify(active));
+    else sessionStorage.removeItem(activeKey);
+  } catch {
+    storageWarning = true;
+  }
+}
+function status(label, state = '') {
+  gps.lastElementChild.textContent = label;
+  gps.dataset.state = state;
+}
+function message(text) {
+  feedback.textContent = text;
+  feedback.hidden = !text;
+}
+function duration(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(value => String(value).padStart(2, '0')).join(':');
+}
+function distanceBetween(a, b) {
+  const radians = Math.PI / 180;
+  const lat = (b.lat - a.lat) * radians / 2;
+  const lon = (b.lon - a.lon) * radians / 2;
+  const h = Math.sin(lat) ** 2 + Math.cos(a.lat * radians) * Math.cos(b.lat * radians) * Math.sin(lon) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)));
+}
+function updateMetrics() {
+  const trip = active || lastTrip;
+  $('departure').textContent = trip ? time.format(trip.start) : '–:–';
+  $('arrival').textContent = trip?.end ? time.format(trip.end) : '–:–';
+  $('departure').title = trip ? dateTime.format(trip.start) : '';
+  $('arrival').title = trip?.end ? dateTime.format(trip.end) : '';
+  $('duration').textContent = trip ? duration((trip.end || Date.now()) - trip.start) : '00:00:00';
+  $('distance').firstChild.textContent = trip?.segments ? number.format(trip.meters / 1000) + ' ' : trip ? '— ' : '0,00 ';
+}
+function renderTrack() {
+  const points = (active || lastTrip)?.points || [];
+  $('map-marker').hidden = points.length > 0;
+  $('map-caption').textContent = points.length ? 'Aufgezeichnete GPS-Punkte' : 'Streckenansicht';
+  draw($('route-canvas'), points);
+}
+function draw(canvas, points) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(ratio, ratio);
+  ctx.strokeStyle = '#d7e3d3';
+  for (let x = 0; x < width; x += 22) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, height);
+    ctx.stroke();
+  }
+  for (let y = 0; y < height; y += 22) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+    ctx.stroke();
+  }
+  if (!points.length) {
+    ctx.strokeStyle = '#d0dfca';
+    for (const radius of [35, 57, 79]) {
+      ctx.beginPath();
+      ctx.arc(width / 2, height / 2, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    return;
+  }
+  const first = points[0];
+  const longitudeScale = Math.cos(first.lat * Math.PI / 180);
+  const positions = points.map(point => ({
+    x: ((((point.lon - first.lon) + 540) % 360) - 180) * longitudeScale,
+    y: first.lat - point.lat,
+    break: point.break
+  }));
+  let minX = 0, maxX = 0, minY = 0, maxY = 0;
+  for (const point of positions) {
+    minX = Math.min(minX, point.x);
+    maxX = Math.max(maxX, point.x);
+    minY = Math.min(minY, point.y);
+    maxY = Math.max(maxY, point.y);
+  }
+  const scale = Math.min((width - 36) / (maxX - minX || 1e-8), (height - 36) / (maxY - minY || 1e-8));
+  const screenX = point => width / 2 + (point.x - (maxX + minX) / 2) * scale;
+  const screenY = point => height / 2 + (point.y - (maxY + minY) / 2) * scale;
+  ctx.lineWidth = 3;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = '#386c48';
+  ctx.beginPath();
+  positions.forEach((point, index) => {
+    if (!index || point.break) ctx.moveTo(screenX(point), screenY(point));
+    else ctx.lineTo(screenX(point), screenY(point));
+  });
+  ctx.stroke();
+  positions.forEach((point, index) => {
+    if (index && !point.break && index !== positions.length - 1) return;
+    ctx.fillStyle = index === positions.length - 1 ? '#577934' : '#386c48';
+    ctx.beginPath();
+    ctx.arc(screenX(point), screenY(point), 4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function updateControls() {
+  project.readOnly = !!active;
+  $('action-text').textContent = active ? 'Fahrt stoppen' : 'Fahrt starten';
+  icon($('action-icon'), active ? 'stop' : 'play');
+  $('trip-button').dataset.active = !!active;
+  $('trip-title').textContent = active ? 'Laufende Fahrt' : 'Neue Fahrt';
+  updateMetrics();
+  renderTrack();
+}
+function acceptPosition(position) {
+  if (!active || active.end) return;
+  const { latitude: lat, longitude: lon, accuracy } = position.coords;
+  const timestamp = position.timestamp;
+  if (timestamp < active.start) return;
+  if (accuracy > 50) {
+    status('GPS ungenau', 'warning');
+    return;
+  }
+  const point = { lat, lon, accuracy, timestamp };
+  const previous = active.points.at(-1);
+  if (previous && timestamp <= active.lastFix) return;
+
+  // A long gap starts a new segment so a missing route is not billed as a straight line.
+  const gap = previous && (active.interrupted || timestamp - active.lastFix > 30000);
+  const meters = previous ? distanceBetween(previous, point) : 0;
+  const moved = previous && meters >= Math.max(6, (accuracy + previous.accuracy) / 2);
+  const plausible = !previous || meters / ((timestamp - previous.timestamp) / 1000) <= 75;
+  if (!gap && !plausible) return;
+  if (gap) {
+    point.break = true;
+    active.gaps = true;
+  }
+  if (!previous && timestamp - active.start > 30000) active.gaps = true;
+  if (!previous || gap || moved) active.points.push(point);
+  if (previous && !gap) {
+    if (moved) active.meters += meters;
+    active.segments++;
+  }
+  active.interrupted = false;
+  active.lastFix = timestamp;
+  checkpoint();
+  status('GPS aktiv', 'tracking');
+  message(storageWarning ? 'Der Browser konnte den Zwischenstand nicht speichern.' : '');
+  updateMetrics();
+  renderTrack();
+}
+function watchTrip() {
+  status('GPS wird gesucht');
+  const trip = active;
+  watchId = navigator.geolocation.watchPosition(
+    position => { if (active === trip) acceptPosition(position); },
+    error => {
+      if (active !== trip) return;
+      if (error.code === 1) {
+        status('GPS gesperrt', 'warning');
+        message('Erlaube den Standortzugriff im Browser. Ohne GPS kann keine Strecke berechnet werden.');
+      } else {
+        status('GPS nicht verfügbar', 'warning');
+        message('Das GPS-Signal fehlt. Lass die App geöffnet, während sie nach einem Standort sucht.');
+      }
+    },
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+  );
+  requestWakeLock();
+}
+async function requestWakeLock() {
+  const trip = active;
+  if (!trip || !navigator.wakeLock || document.hidden || (wakeLock && !wakeLock.released)) return;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    if (active === trip) wakeLock = lock;
+    else await lock.release();
+  } catch {
+    // The browser may refuse to keep the screen awake.
+  }
+}
+function startTrip() {
+  const name = project.value.trim();
+  if (!name) {
+    project.setCustomValidity('Bitte gib einen Projektnamen ein.');
+    project.reportValidity();
+    return;
+  }
+  if (!navigator.geolocation || !window.isSecureContext) {
+    status('GPS nicht verfügbar', 'warning');
+    message('Die Standorterfassung benötigt einen Browser mit GPS-Zugriff und eine sichere Verbindung.');
+    return;
+  }
+  active = { id: crypto.randomUUID(), project: name, start: Date.now(), points: [], meters: 0, segments: 0, gaps: false };
+  project.value = name;
+  checkpoint();
+  message('Erlaube den Standortzugriff und warte vor dem Losfahren auf „GPS aktiv“.');
+  updateControls();
+  watchTrip();
+}
+function stopTrip() {
+  active.end ||= Date.now();
+  if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+  watchId = null;
+  wakeLock?.release().catch(() => {});
+  wakeLock = null;
+  if (active.lastFix && active.end - active.lastFix > 30000) active.gaps = true;
+  try {
+    const trips = read(localStorage, historyKey, []);
+    localStorage.setItem(historyKey, JSON.stringify([active, ...trips.filter(trip => trip.id !== active.id)]));
+  } catch {
+    checkpoint();
+    status('Fahrt beendet', 'warning');
+    $('action-text').textContent = 'Speichern erneut versuchen';
+    message('Die Fahrt konnte nicht gespeichert werden. Prüfe den freien Browserspeicher und versuche es erneut.');
+    updateMetrics();
+    return;
+  }
+  lastTrip = active;
+  active = null;
+  checkpoint();
+  status('GPS bereit');
+  message(lastTrip.segments ? (lastTrip.gaps ? 'Fahrt gespeichert. Die Strecke enthält GPS-Lücken.' : 'Fahrt gespeichert.') : 'Fahrt gespeichert. Für eine Streckenberechnung fehlen GPS-Daten.');
+  updateControls();
+  renderHistory();
+}
+function makeCell(label, value) {
+  const cell = document.createElement('div');
+  const caption = document.createElement('span');
+  const text = document.createElement('strong');
+  caption.textContent = label;
+  text.textContent = value;
+  cell.append(caption, text);
+  return cell;
+}
+function openProjectEditor(trip) {
+  editTripId = trip.id;
+  editProject.value = trip.project;
+  editProject.setCustomValidity('');
+  editFeedback.hidden = true;
+  editDialog.showModal();
+  editProject.select();
+}
+function saveProjectName(event) {
+  event.preventDefault();
+  const name = editProject.value.trim();
+  if (!name) {
+    editProject.setCustomValidity('Bitte gib einen Projektnamen ein.');
+    editProject.reportValidity();
+    return;
+  }
+  const trips = read(localStorage, historyKey, []);
+  const trip = trips.find(item => item.id === editTripId);
+  if (!trip) {
+    editFeedback.textContent = 'Diese Fahrt ist im Fahrtenbuch nicht mehr verfügbar.';
+    editFeedback.hidden = false;
+    return;
+  }
+  trip.project = name;
+  try {
+    localStorage.setItem(historyKey, JSON.stringify(trips));
+  } catch {
+    editFeedback.textContent = 'Der Projektname konnte im Browser nicht gespeichert werden.';
+    editFeedback.hidden = false;
+    return;
+  }
+  editDialog.close();
+  renderHistory();
+  const button = [...$('trip-list').querySelectorAll('[data-edit-trip]')]
+    .find(element => element.dataset.editTrip === editTripId);
+  button?.focus();
+}
+function openDeleteConfirmation(trip) {
+  deleteTripId = trip.id;
+  $('delete-description').textContent = 'Die Fahrt für „' + trip.project + '“ vom ' +
+    dateTime.format(trip.start) + ' wird dauerhaft aus dem Fahrtenbuch gelöscht.';
+  deleteFeedback.hidden = true;
+  deleteDialog.showModal();
+}
+function deleteTrip(event) {
+  event.preventDefault();
+  try {
+    const trips = JSON.parse(localStorage.getItem(historyKey)) ?? [];
+    const remaining = trips.filter(trip => trip.id !== deleteTripId);
+    if (remaining.length !== trips.length) {
+      localStorage.setItem(historyKey, JSON.stringify(remaining));
+    }
+  } catch {
+    deleteFeedback.textContent = 'Die Fahrt konnte im Browser nicht gelöscht werden. Bitte versuche es erneut.';
+    deleteFeedback.hidden = false;
+    return;
+  }
+  deleteDialog.close();
+  renderHistory();
+  $('history-title').focus();
+}
+function renderHistory() {
+  const trips = read(localStorage, historyKey, []);
+  if (lastTrip && !trips.some(trip => trip.id === lastTrip.id)) {
+    lastTrip = null;
+    if (!active) {
+      message('');
+      updateControls();
+    }
+  }
+  const all = location.hash === '#fahrten';
+  $('export').disabled = trips.length === 0;
+  const list = $('trip-list');
+  list.replaceChildren();
+  if (!trips.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    const symbol = document.createElement('span');
+    icon(symbol, 'list');
+    empty.append(symbol, 'Hier erscheinen deine abgeschlossenen Fahrten.');
+    list.append(empty);
+  }
+  for (const trip of all ? trips : trips.slice(0, 3)) {
+    const row = document.createElement('article');
+    row.className = 'trip';
+    row.append(makeCell(shortDate.format(trip.start), trip.project),
+      makeCell('Abfahrt', time.format(trip.start)),
+      makeCell('Ankunft', time.format(trip.end)),
+      makeCell('Strecke', trip.segments ? number.format(trip.meters / 1000) + ' km' : 'Nicht erfasst'));
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'secondary';
+    edit.dataset.editTrip = trip.id;
+    edit.setAttribute('aria-label', 'Projektname bearbeiten: ' + trip.project);
+    const editIcon = document.createElement('span');
+    icon(editIcon, 'pencil');
+    edit.append(editIcon, 'Bearbeiten');
+    edit.addEventListener('click', () => openProjectEditor(trip));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'secondary danger';
+    remove.setAttribute('aria-label', 'Fahrt löschen: ' + trip.project);
+    const trashIcon = document.createElement('span');
+    icon(trashIcon, 'trash');
+    remove.append(trashIcon, 'Löschen');
+    remove.addEventListener('click', () => openDeleteConfirmation(trip));
+    const actions = document.createElement('div');
+    actions.className = 'trip-actions';
+    actions.append(edit, remove);
+    const details = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = trip.points.length ? 'GPS-Strecke ansehen' : 'Fahrtdetails ansehen';
+    details.append(summary);
+    if (trip.points.length) {
+      const map = document.createElement('div');
+      map.className = 'map';
+      const canvas = document.createElement('canvas');
+      canvas.setAttribute('aria-label', 'Aufgezeichnete GPS-Strecke');
+      map.append(canvas);
+      details.append(map);
+      canvas.tripPoints = trip.points;
+      details.addEventListener('toggle', () => {
+        if (details.open) draw(canvas, trip.points);
+      });
+    }
+    const note = document.createElement('p');
+    note.textContent = dateTime.format(trip.start) + ' → ' + dateTime.format(trip.end) + ' · ' + duration(trip.end - trip.start) +
+      (trip.gaps ? ' · GPS-Lücken' : '');
+    details.append(note);
+    row.append(actions, details);
+    list.append(row);
+  }
+}
+function navigate() {
+  const all = location.hash === '#fahrten';
+  $('tracking').hidden = all;
+  $('history').classList.toggle('only', all);
+  $('history-title').textContent = all ? 'Meine Fahrten' : 'Letzte Fahrten';
+  document.querySelectorAll('[data-nav]').forEach(link => {
+    if (link.dataset.nav === (all ? 'fahrten' : 'fahrt')) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  });
+  renderHistory();
+}
+function csvCell(value) {
+  const text = String(value);
+  const safe = /^[\s]*[=+@-]|^[\t\r\n]/.test(text) ? "'" + text : text;
+  return '"' + safe.replaceAll('"', '""') + '"';
+}
+$('export').addEventListener('click', () => {
+  const trips = read(localStorage, historyKey, []);
+  const rows = [['Projekt', 'Abfahrt', 'Ankunft', 'Kilometer', 'Fahrtdauer', 'GPS-Status']];
+  for (const trip of trips) {
+    rows.push([trip.project, dateTime.format(trip.start), dateTime.format(trip.end),
+      trip.segments ? (trip.meters / 1000).toFixed(2).replace('.', ',') : '',
+      duration(trip.end - trip.start), trip.segments ? (trip.gaps ? 'GPS-Lücken' : 'Erfasst') : 'Nicht erfasst']);
+  }
+  const file = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'cruiser-reiseabrechnung.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+$('trip-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (active) stopTrip();
+  else startTrip();
+});
+project.addEventListener('input', () => project.setCustomValidity(''));
+$('edit-form').addEventListener('submit', saveProjectName);
+$('edit-cancel').addEventListener('click', () => editDialog.close());
+$('delete-form').addEventListener('submit', deleteTrip);
+$('delete-cancel').addEventListener('click', () => deleteDialog.close());
+editProject.addEventListener('input', () => editProject.setCustomValidity(''));
+window.addEventListener('hashchange', navigate);
+window.addEventListener('storage', event => {
+  if (event.key === historyKey || event.key === null) renderHistory();
+});
+document.addEventListener('visibilitychange', requestWakeLock);
+new ResizeObserver(renderTrack).observe($('map'));
+new ResizeObserver(() => {
+  $('trip-list').querySelectorAll('details[open] canvas').forEach(canvas => draw(canvas, canvas.tripPoints));
+}).observe($('trip-list'));
+setInterval(updateMetrics, 1000);
+$('today').textContent = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full' }).format(new Date());
+if (active) {
+  project.value = active.project;
+  if (!active.end && navigator.geolocation) {
+    active.interrupted = true;
+    watchTrip();
+  }
+}
+updateControls();
+if (active?.end) {
+  $('action-text').textContent = 'Speichern erneut versuchen';
+  status('Fahrt beendet', 'warning');
+}
+navigate();
