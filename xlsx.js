@@ -84,13 +84,17 @@ function excelRow(values, row, styles = []) {
 }
 
 function tripGpsStatus(trip) {
-  return trip.segments ? (trip.gaps ? 'GPS-Lücken' : 'Erfasst') : 'Nicht erfasst';
+  if (!trip.segments) return 'Nicht erfasst';
+  const notes = [];
+  if (trip.estimatedMeters) notes.push('Kurze GPS-Abschnitte geschätzt');
+  if (trip.gaps) notes.push('GPS-Lücken');
+  return notes.join(', ') || 'Erfasst';
 }
 
 function createTripWorkbook(trips) {
   const rows = [excelRow(tripHeaders, 1)];
   trips.forEach((trip, index) => {
-    const kilometers = trip.segments ? Number((trip.meters / 1000).toFixed(2)) : null;
+    const kilometers = trip.segments ? Number((trip.meters / 1000).toFixed(1)) : null;
     const elapsed = Math.max(0, Math.floor((trip.end - trip.start) / 1000)) / 86400;
     rows.push(excelRow([trip.project, excelWallTime(trip.start), excelWallTime(trip.end),
       kilometers, elapsed, tripGpsStatus(trip)], index + 2, [0, 1, 1, 2, 3]));
@@ -115,21 +119,21 @@ function createTripWorkbook(trips) {
       <Relationship Id="rId2" Type="${officeRelationshipNs}/styles" Target="styles.xml"/>
     </Relationships>`,
     'xl/styles.xml': `<styleSheet xmlns="${spreadsheetNs}">
-      <numFmts count="2"><numFmt numFmtId="164" formatCode="dd.mm.yyyy hh:mm"/>
-      <numFmt numFmtId="165" formatCode="[h]:mm:ss"/></numFmts>
+      <numFmts count="3"><numFmt numFmtId="164" formatCode="dd.mm.yyyy hh:mm"/>
+      <numFmt numFmtId="165" formatCode="[h]:mm:ss"/><numFmt numFmtId="166" formatCode="0.0"/></numFmts>
       <fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>
       <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
       <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
       <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
       <cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
       <xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
-      <xf numFmtId="2" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
+      <xf numFmtId="166" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>
       <xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs>
       <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
     </styleSheet>`,
     'xl/worksheets/sheet1.xml': `<worksheet xmlns="${spreadsheetNs}">
       <cols><col min="1" max="1" width="36" customWidth="1"/><col min="2" max="3" width="22" customWidth="1"/>
-      <col min="4" max="6" width="17" customWidth="1"/></cols>
+      <col min="4" max="5" width="17" customWidth="1"/><col min="6" max="6" width="42" customWidth="1"/></cols>
       <sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:F${rows.length}"/>
     </worksheet>`
   });

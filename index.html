@@ -6,9 +6,13 @@
 <meta name="theme-color" content="#172623">
 <meta name="apple-mobile-web-app-title" content="Cruiser">
 <title>Cruiser · Reiseabrechnung</title>
-<link rel="stylesheet" href="style.css?v=excel">
-<script defer src="xlsx.js"></script>
-<script defer src="app.js?v=excel"></script>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css?v=route-1">
+<script defer src="vendor/leaflet.js"></script>
+<script defer src="xlsx.js?v=route-1"></script>
+<script defer src="route-map.js?v=route-1"></script>
+<script defer src="app.js?v=route-1"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -20,7 +24,7 @@
   <div class="privacy"><span data-icon="lock"></span> Lokal gespeichert</div>
 </aside>
 <main>
-<header class="top"><span>Fahrtenbuch</span><span id="today"></span></header>
+<header class="top"><span>Fahrtenbuch</span><div class="top-info"><span id="offline-state" hidden></span><span id="today"></span></div></header>
 <div class="content">
   <section id="tracking">
     <div class="intro"><h1>Fahrt erfassen</h1><p>Projekt wählen, losfahren und Kilometer automatisch erfassen.</p></div>
@@ -46,9 +50,10 @@
           <span class="map-caption" id="map-caption">Streckenansicht</span>
         </div>
         <div class="stats">
-          <div><span><span data-icon="route"></span> Strecke</span><strong id="distance">0,00 <small>km</small></strong></div>
+          <div><span><span data-icon="route"></span> Strecke</span><strong id="distance">0,0 <small>km</small></strong></div>
           <div><span><span data-icon="clock"></span> Fahrtdauer</span><strong id="duration">00:00:00</strong></div>
         </div>
+        <button id="live-map" type="button" class="secondary map-button" hidden><span data-icon="pin"></span> Karte anzeigen</button>
       </section>
     </div>
   </section>
@@ -88,6 +93,20 @@
       <button type="submit" class="primary danger">Fahrt löschen</button>
     </div>
   </form>
+</dialog>
+<dialog id="route-dialog" aria-labelledby="route-dialog-title">
+  <div class="route-dialog-head">
+    <h2 id="route-dialog-title">GPS-Spur auf der Karte</h2>
+    <button id="route-close" type="button" class="secondary">Schließen</button>
+  </div>
+  <div id="street-map" aria-label="Karte mit GPS-Spur"></div>
+  <p id="route-map-notice" hidden>Straßenkarte gerade nicht verfügbar. Deine GPS-Spur bleibt sichtbar.</p>
+  <p id="route-estimate-note" hidden>Orange gestrichelt: geschätzte Luftlinie über einen kurzen GPS-Aussetzer.</p>
+  <p id="route-gap-note" hidden>Unterbrochene Linien: GPS-Daten für einen Abschnitt fehlen.</p>
+  <div class="route-dialog-actions">
+    <a id="google-maps" class="secondary" target="_blank" rel="noopener noreferrer">In Google Maps öffnen</a>
+    <p id="google-maps-note">Google Maps berechnet eine Route über ausgewählte Punkte. Die aufgezeichnete Spur siehst du oben.</p>
+  </div>
 </dialog>
 </body>
 </html>

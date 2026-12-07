@@ -33,17 +33,24 @@ const deleteDialog = $('delete-trip');
 const deleteFeedback = $('delete-feedback');
 const gps = $('gps-status');
 const feedback = $('feedback');
-const number = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const number = new Intl.NumberFormat('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const time = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' });
 const shortDate = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short' });
 const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
 let active = read(sessionStorage, activeKey, null);
 let lastTrip = null;
 let watchId = null;
+let gpsDenied = false;
+let lastGpsProbe = 0;
 let wakeLock = null;
 let storageWarning = false;
 let editTripId = null;
 let deleteTripId = null;
+let offlineReady = false;
+const gpsOptions = { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 };
+const gpsGapMs = 30000;
+const maxEstimateMs = 120000;
+const maxEstimateMeters = 1500;
 
 function read(storage, key, fallback) {
   try {
@@ -87,10 +94,11 @@ function updateMetrics() {
   $('departure').title = trip ? dateTime.format(trip.start) : '';
   $('arrival').title = trip?.end ? dateTime.format(trip.end) : '';
   $('duration').textContent = trip ? duration((trip.end || Date.now()) - trip.start) : '00:00:00';
-  $('distance').firstChild.textContent = trip?.segments ? number.format(trip.meters / 1000) + ' ' : trip ? '— ' : '0,00 ';
+  $('distance').firstChild.textContent = trip?.segments ? number.format(trip.meters / 1000) + ' ' : trip ? '— ' : '0,0 ';
 }
 function renderTrack() {
   const points = (active || lastTrip)?.points || [];
+  $('live-map').hidden = !points.length;
   $('map-marker').hidden = points.length > 0;
   $('map-caption').textContent = points.length ? 'Aufgezeichnete GPS-Punkte' : 'Streckenansicht';
   draw($('route-canvas'), points);
@@ -131,7 +139,8 @@ function draw(canvas, points) {
   const positions = points.map(point => ({
     x: ((((point.lon - first.lon) + 540) % 360) - 180) * longitudeScale,
     y: first.lat - point.lat,
-    break: point.break
+    break: point.break,
+    estimated: point.estimated
   }));
   let minX = 0, maxX = 0, minY = 0, maxY = 0;
   for (const point of positions) {
@@ -146,13 +155,20 @@ function draw(canvas, points) {
   ctx.lineWidth = 3;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
-  ctx.strokeStyle = '#386c48';
-  ctx.beginPath();
-  positions.forEach((point, index) => {
-    if (!index || point.break) ctx.moveTo(screenX(point), screenY(point));
-    else ctx.lineTo(screenX(point), screenY(point));
-  });
-  ctx.stroke();
+  for (const estimated of [false, true]) {
+    ctx.strokeStyle = estimated ? '#a55918' : '#386c48';
+    ctx.setLineDash(estimated ? [5, 6] : []);
+    ctx.beginPath();
+    positions.forEach((point, index) => {
+      if (!index) return;
+      const previous = positions[index - 1];
+      if (!point.break && !!point.estimated === estimated) {
+        ctx.moveTo(screenX(previous), screenY(previous));
+        ctx.lineTo(screenX(point), screenY(point));
+      }
+    });
+    ctx.stroke();
+  }
   positions.forEach((point, index) => {
     if (index && !point.break && index !== positions.length - 1) return;
     ctx.fillStyle = index === positions.length - 1 ? '#577934' : '#386c48';
@@ -175,28 +191,33 @@ function acceptPosition(position) {
   if (!active || active.end) return;
   const { latitude: lat, longitude: lon, accuracy } = position.coords;
   const timestamp = position.timestamp;
-  if (timestamp < active.start) return;
-  if (accuracy > 50) {
+  if (timestamp < active.start || timestamp <= (active.lastFix ?? 0)) return;
+  if (!Number.isFinite(accuracy) || accuracy > 50) {
     status('GPS ungenau', 'warning');
     return;
   }
   const point = { lat, lon, accuracy, timestamp };
   const previous = active.points.at(-1);
-  if (previous && timestamp <= active.lastFix) return;
-
-  // A long gap starts a new segment so a missing route is not billed as a straight line.
-  const gap = previous && (active.interrupted || timestamp - active.lastFix > 30000);
+  const missingFor = timestamp - (active.lastFix ?? active.start);
+  const gap = previous && (active.interrupted || missingFor > gpsGapMs);
   const meters = previous ? distanceBetween(previous, point) : 0;
   const moved = previous && meters >= Math.max(6, (accuracy + previous.accuracy) / 2);
   const plausible = !previous || meters / ((timestamp - previous.timestamp) / 1000) <= 75;
   if (!gap && !plausible) return;
-  if (gap) {
+
+  // Use the straight-line distance only when reliable fixes bound a short outage.
+  const bridge = gap && plausible && missingFor <= maxEstimateMs && meters <= maxEstimateMeters;
+  if (gap && !bridge) {
     point.break = true;
     active.gaps = true;
   }
-  if (!previous && timestamp - active.start > 30000) active.gaps = true;
-  if (!previous || gap || moved) active.points.push(point);
-  if (previous && !gap) {
+  if (!previous && missingFor > gpsGapMs) active.gaps = true;
+  if (bridge && moved) {
+    point.estimated = true;
+    active.estimatedMeters = (active.estimatedMeters ?? 0) + meters;
+  }
+  if (!previous || point.break || moved) active.points.push(point);
+  if (previous && !point.break) {
     if (moved) active.meters += meters;
     active.segments++;
   }
@@ -208,24 +229,41 @@ function acceptPosition(position) {
   updateMetrics();
   renderTrack();
 }
+function locationError(trip, error) {
+  if (active !== trip || trip.end) return;
+  if (error.code === 1) {
+    gpsDenied = true;
+    status('GPS gesperrt', 'warning');
+    message('Erlaube den Standortzugriff im Browser. Ohne GPS kann keine Strecke berechnet werden.');
+    return;
+  }
+  if (Date.now() - (trip.lastFix ?? trip.start) >= gpsOptions.timeout) {
+    trip.interrupted = true;
+    status('GPS wird gesucht', 'warning');
+    message('Cruiser wartet auf ein neues GPS-Signal. Lass die App geöffnet.');
+  }
+}
 function watchTrip() {
   status('GPS wird gesucht');
+  gpsDenied = false;
+  lastGpsProbe = 0;
   const trip = active;
   watchId = navigator.geolocation.watchPosition(
     position => { if (active === trip) acceptPosition(position); },
-    error => {
-      if (active !== trip) return;
-      if (error.code === 1) {
-        status('GPS gesperrt', 'warning');
-        message('Erlaube den Standortzugriff im Browser. Ohne GPS kann keine Strecke berechnet werden.');
-      } else {
-        status('GPS nicht verfügbar', 'warning');
-        message('Das GPS-Signal fehlt. Lass die App geöffnet, während sie nach einem Standort sucht.');
-      }
-    },
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    error => locationError(trip, error), gpsOptions
   );
   requestWakeLock();
+}
+function retryStaleGPS() {
+  const trip = active;
+  const now = Date.now();
+  if (!trip || trip.end || watchId === null || gpsDenied || document.hidden ||
+      now - (trip.lastFix ?? trip.start) < 20000 || now - lastGpsProbe < gpsOptions.timeout) return;
+  lastGpsProbe = now;
+  navigator.geolocation.getCurrentPosition(
+    position => { if (active === trip) acceptPosition(position); },
+    error => locationError(trip, error), gpsOptions
+  );
 }
 async function requestWakeLock() {
   const trip = active;
@@ -263,7 +301,7 @@ function stopTrip() {
   watchId = null;
   wakeLock?.release().catch(() => {});
   wakeLock = null;
-  if (active.lastFix && active.end - active.lastFix > 30000) active.gaps = true;
+  if (active.lastFix && active.end - active.lastFix > gpsGapMs) active.gaps = true;
   try {
     const trips = read(localStorage, historyKey, []);
     localStorage.setItem(historyKey, JSON.stringify([active, ...trips.filter(trip => trip.id !== active.id)]));
@@ -279,7 +317,8 @@ function stopTrip() {
   active = null;
   checkpoint();
   status('GPS bereit');
-  message(lastTrip.segments ? (lastTrip.gaps ? 'Fahrt gespeichert. Die Strecke enthält GPS-Lücken.' : 'Fahrt gespeichert.') : 'Fahrt gespeichert. Für eine Streckenberechnung fehlen GPS-Daten.');
+  const detail = lastTrip.segments ? tripGpsStatus(lastTrip) : 'Für eine Streckenberechnung fehlen GPS-Daten';
+  message(detail === 'Erfasst' ? 'Fahrt gespeichert.' : 'Fahrt gespeichert. ' + detail + '.');
   updateControls();
   renderHistory();
 }
@@ -413,7 +452,12 @@ function renderHistory() {
       const canvas = document.createElement('canvas');
       canvas.setAttribute('aria-label', 'Aufgezeichnete GPS-Strecke');
       map.append(canvas);
-      details.append(map);
+      const street = document.createElement('button');
+      street.type = 'button';
+      street.className = 'secondary';
+      street.textContent = 'Karte anzeigen';
+      street.addEventListener('click', () => showStreetMap(trip));
+      details.append(map, street);
       canvas.tripPoints = trip.points;
       details.addEventListener('toggle', () => {
         if (details.open) draw(canvas, trip.points);
@@ -421,7 +465,7 @@ function renderHistory() {
     }
     const note = document.createElement('p');
     note.textContent = dateTime.format(trip.start) + ' → ' + dateTime.format(trip.end) + ' · ' + duration(trip.end - trip.start) +
-      (trip.gaps ? ' · GPS-Lücken' : '');
+      ' · ' + tripGpsStatus(trip);
     details.append(note);
     row.append(actions, details);
     list.append(row);
@@ -498,7 +542,7 @@ $('export').addEventListener('click', () => {
   const rows = [tripHeaders];
   for (const trip of trips) {
     rows.push([trip.project, dateTime.format(trip.start), dateTime.format(trip.end),
-      trip.segments ? (trip.meters / 1000).toFixed(2).replace('.', ',') : '',
+      trip.segments ? (trip.meters / 1000).toFixed(1).replace('.', ',') : '',
       duration(trip.end - trip.start), tripGpsStatus(trip)]);
   }
   const file = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
@@ -519,12 +563,19 @@ window.addEventListener('hashchange', navigate);
 window.addEventListener('storage', event => {
   if (event.key === historyKey || event.key === null) renderHistory();
 });
-document.addEventListener('visibilitychange', requestWakeLock);
+$('live-map').addEventListener('click', () => showStreetMap(active || lastTrip));
+document.addEventListener('visibilitychange', () => {
+  requestWakeLock();
+  retryStaleGPS();
+});
 new ResizeObserver(renderTrack).observe($('map'));
 new ResizeObserver(() => {
   $('trip-list').querySelectorAll('details[open] canvas').forEach(canvas => draw(canvas, canvas.tripPoints));
 }).observe($('trip-list'));
-setInterval(updateMetrics, 1000);
+setInterval(() => {
+  updateMetrics();
+  retryStaleGPS();
+}, 1000);
 $('today').textContent = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full' }).format(new Date());
 if (active) {
   project.value = active.project;
@@ -539,3 +590,18 @@ if (active?.end) {
   status('Fahrt beendet', 'warning');
 }
 navigate();
+
+function refreshOfflineState() {
+  const state = $('offline-state');
+  state.hidden = navigator.onLine && !offlineReady;
+  state.textContent = navigator.onLine ? 'Offline bereit' : 'Offline';
+}
+window.addEventListener('online', refreshOfflineState);
+window.addEventListener('offline', refreshOfflineState);
+refreshOfflineState();
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').then(() => navigator.serviceWorker.ready).then(() => {
+    offlineReady = true;
+    refreshOfflineState();
+  }).catch(() => {});
+}
