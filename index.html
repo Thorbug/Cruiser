@@ -8,11 +8,11 @@
 <title>Cruiser · Reiseabrechnung</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=route-1">
+<link rel="stylesheet" href="style.css?v=day-1">
 <script defer src="vendor/leaflet.js"></script>
-<script defer src="xlsx.js?v=route-1"></script>
-<script defer src="route-map.js?v=route-1"></script>
-<script defer src="app.js?v=route-1"></script>
+<script defer src="xlsx.js?v=day-1"></script>
+<script defer src="route-map.js?v=day-1"></script>
+<script defer src="app.js?v=day-1"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -27,18 +27,20 @@
 <header class="top"><span>Fahrtenbuch</span><div class="top-info"><span id="offline-state" hidden></span><span id="today"></span></div></header>
 <div class="content">
   <section id="tracking">
-    <div class="intro"><h1>Fahrt erfassen</h1><p>Projekt wählen, losfahren und Kilometer automatisch erfassen.</p></div>
+    <div class="intro"><h1>Fahrt erfassen</h1><p>Fahrten und Termine mit Abfahrt, Ankunft und Zeit vor Ort erfassen.</p></div>
     <div class="dashboard">
       <section class="card controls" aria-labelledby="trip-title">
         <div class="card-head"><span class="glyph" data-icon="car"></span><h2 id="trip-title">Neue Fahrt</h2></div>
+        <p id="trip-context" hidden></p>
         <form id="trip-form">
-          <label for="project">Projektname</label>
+          <label id="project-label" for="project">Ziel oder Projektname</label>
           <div class="field"><span data-icon="folder"></span><input id="project" placeholder="z. B. Kundenbesuch Berlin" maxlength="120" required></div>
           <div class="times">
-            <div><span class="time-label"><i></i> Abfahrt</span><strong id="departure">–:–</strong></div>
-            <div><span class="time-label"><i></i> Ankunft</span><strong id="arrival">–:–</strong></div>
+            <div><span class="time-label"><i></i> <span id="departure-label">Abfahrt</span></span><strong id="departure">–:–</strong></div>
+            <div><span class="time-label"><i></i> <span id="arrival-label">Ankunft</span></span><strong id="arrival">–:–</strong></div>
           </div>
           <button type="submit" class="primary" id="trip-button"><span id="action-icon" data-icon="play"></span><span id="action-text">Fahrt starten</span></button>
+          <button type="button" class="secondary" id="finish" hidden></button>
           <p id="feedback" role="status" hidden></p>
         </form>
       </section>
@@ -46,14 +48,16 @@
         <div class="route-head"><div class="card-head"><span class="glyph" data-icon="pin"></span><h2 id="route-title">GPS-Strecke</h2></div><span class="status" id="gps-status"><i></i><span>GPS bereit</span></span></div>
         <div class="map" id="map">
           <canvas id="route-canvas" aria-label="Verlauf der aufgezeichneten GPS-Strecke"></canvas>
+          <div id="live-street-map" aria-label="OpenStreetMap mit GPS-Spur" hidden></div>
           <div class="map-marker" id="map-marker"><span data-icon="navigation"></span></div>
           <span class="map-caption" id="map-caption">Streckenansicht</span>
         </div>
+        <p id="live-map-notice" class="map-note" hidden>Straßenkarte gerade nicht verfügbar. Deine GPS-Spur bleibt sichtbar.</p>
         <div class="stats">
           <div><span><span data-icon="route"></span> Strecke</span><strong id="distance">0,0 <small>km</small></strong></div>
           <div><span><span data-icon="clock"></span> Fahrtdauer</span><strong id="duration">00:00:00</strong></div>
         </div>
-        <button id="live-map" type="button" class="secondary map-button" hidden><span data-icon="pin"></span> Karte anzeigen</button>
+        <button id="live-map" type="button" class="secondary map-button" hidden><span data-icon="pin"></span> Karte vergrößern</button>
       </section>
     </div>
   </section>

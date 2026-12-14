@@ -39,6 +39,7 @@ const shortDate = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short' });
 const dateTime = new Intl.DateTimeFormat('de-DE', { dateStyle: 'short', timeStyle: 'short' });
 let active = read(sessionStorage, activeKey, null);
 let lastTrip = null;
+let openVisit = read(localStorage, historyKey, []).find(isOpenVisit);
 let watchId = null;
 let gpsDenied = false;
 let lastGpsProbe = 0;
@@ -63,9 +64,23 @@ function checkpoint() {
   try {
     if (active) sessionStorage.setItem(activeKey, JSON.stringify(active));
     else sessionStorage.removeItem(activeKey);
+    storageWarning = false;
+    return true;
   } catch {
     storageWarning = true;
+    return false;
   }
+}
+function isOpenVisit(trip) {
+  return trip.visit && trip.visit.end == null;
+}
+function saveVisitEnd(id, end) {
+  const trips = JSON.parse(localStorage.getItem(historyKey)) ?? [];
+  const trip = trips.find(item => item.id === id);
+  if (!trip || !isOpenVisit(trip)) return false;
+  trip.visit.end = Math.max(end, trip.end);
+  localStorage.setItem(historyKey, JSON.stringify(trips));
+  return true;
 }
 function status(label, state = '') {
   gps.lastElementChild.textContent = label;
@@ -88,20 +103,34 @@ function distanceBetween(a, b) {
   return 12742000 * Math.asin(Math.sqrt(Math.min(1, h)));
 }
 function updateMetrics() {
-  const trip = active || lastTrip;
+  const trip = active || openVisit || lastTrip;
   $('departure').textContent = trip ? time.format(trip.start) : '–:–';
   $('arrival').textContent = trip?.end ? time.format(trip.end) : '–:–';
   $('departure').title = trip ? dateTime.format(trip.start) : '';
   $('arrival').title = trip?.end ? dateTime.format(trip.end) : '';
+  if (!active && openVisit) {
+    $('departure').textContent = time.format(openVisit.end);
+    $('departure').title = dateTime.format(openVisit.end);
+    $('arrival').textContent = duration(Date.now() - openVisit.end);
+    $('arrival').title = '';
+  }
   $('duration').textContent = trip ? duration((trip.end || Date.now()) - trip.start) : '00:00:00';
   $('distance').firstChild.textContent = trip?.segments ? number.format(trip.meters / 1000) + ' ' : trip ? '— ' : '0,0 ';
 }
 function renderTrack() {
-  const points = (active || lastTrip)?.points || [];
+  const points = (active || openVisit || lastTrip)?.points || [];
+  if (!$('map').clientWidth) return;
+  const following = !!active && !active.end;
+  $('map').dataset.street = !!points.length;
+  const hasMap = renderLiveStreetMap(points, following);
   $('live-map').hidden = !points.length;
   $('map-marker').hidden = points.length > 0;
-  $('map-caption').textContent = points.length ? 'Aufgezeichnete GPS-Punkte' : 'Streckenansicht';
-  draw($('route-canvas'), points);
+  $('map-caption').hidden = hasMap;
+  $('route-canvas').hidden = hasMap;
+  if (!hasMap) {
+    $('map-caption').textContent = following ? 'Warte auf GPS' : 'Streckenansicht';
+    draw($('route-canvas'), points);
+  }
 }
 function draw(canvas, points) {
   const width = canvas.clientWidth;
@@ -179,11 +208,24 @@ function draw(canvas, points) {
 }
 
 function updateControls() {
+  const visiting = !active && !!openVisit;
+  $('tracking').dataset.recording = !!active && !active.end;
   project.readOnly = !!active;
-  $('action-text').textContent = active ? 'Fahrt stoppen' : 'Fahrt starten';
+  $('project-label').textContent = visiting ? 'Nächstes Ziel oder Projekt' : 'Ziel oder Projektname';
+  project.placeholder = visiting ? 'z. B. Baustelle Nord, Firma oder Zuhause' : 'z. B. Baustelle Mitte';
+  $('departure-label').textContent = visiting ? 'Ankunft vor Ort' : 'Abfahrt';
+  $('arrival-label').textContent = visiting ? 'Zeit vor Ort' : 'Ankunft';
+  $('action-text').textContent = active?.end ? 'Speichern erneut versuchen'
+    : active ? 'Ankommen & Termin starten' : visiting ? 'Weiterfahrt starten' : 'Fahrt starten';
   icon($('action-icon'), active ? 'stop' : 'play');
+  $('finish').hidden = !visiting && (!active || !!active.end);
+  $('finish').textContent = visiting ? 'Termin beenden' : 'Fahrt ohne Termin beenden';
   $('trip-button').dataset.active = !!active;
-  $('trip-title').textContent = active ? 'Laufende Fahrt' : 'Neue Fahrt';
+  $('trip-title').textContent = active ? 'Laufende Fahrt' : visiting ? 'Termin vor Ort' : 'Neue Fahrt';
+  const origin = active?.previousTripId
+    ? read(localStorage, historyKey, []).find(trip => trip.id === active.previousTripId)?.project : '';
+  $('trip-context').textContent = visiting ? openVisit.project : origin ? 'Abfahrt von ' + origin : '';
+  $('trip-context').hidden = !$('trip-context').textContent;
   updateMetrics();
   renderTrack();
 }
@@ -288,15 +330,44 @@ function startTrip() {
     message('Die Standorterfassung benötigt einen Browser mit GPS-Zugriff und eine sichere Verbindung.');
     return;
   }
-  active = { id: crypto.randomUUID(), project: name, start: Date.now(), points: [], meters: 0, segments: 0, gaps: false };
+  const previous = openVisit;
+  const start = Math.max(Date.now(), previous?.end ?? 0);
+  active = { id: crypto.randomUUID(), project: name, start, points: [], meters: 0, segments: 0, gaps: false };
+  if (previous) {
+    active.previousTripId = previous.id;
+    try {
+      if (!checkpoint() || !saveVisitEnd(previous.id, start)) throw new Error('Visit not saved');
+    } catch {
+      active = null;
+      checkpoint();
+      renderHistory();
+      message('Die Weiterfahrt konnte nicht gespeichert werden. Prüfe das Fahrtenbuch und versuche es erneut.');
+      return;
+    }
+    openVisit = null;
+  }
   project.value = name;
   checkpoint();
   message('Erlaube den Standortzugriff und warte vor dem Losfahren auf „GPS aktiv“.');
   updateControls();
+  renderHistory();
   watchTrip();
 }
-function stopTrip() {
-  active.end ||= Date.now();
+function finishVisit() {
+  try {
+    if (saveVisitEnd(openVisit.id, Date.now())) lastTrip = openVisit;
+  } catch {
+    message('Der Termin konnte nicht gespeichert werden. Bitte versuche es erneut.');
+    return;
+  }
+  message('Termin beendet.');
+  renderHistory();
+}
+function stopTrip(startVisit) {
+  if (!active.end) {
+    active.end = Math.max(Date.now(), active.start);
+    if (startVisit) active.visit = { end: null };
+  }
   if (watchId !== null) navigator.geolocation.clearWatch(watchId);
   watchId = null;
   wakeLock?.release().catch(() => {});
@@ -308,19 +379,19 @@ function stopTrip() {
   } catch {
     checkpoint();
     status('Fahrt beendet', 'warning');
-    $('action-text').textContent = 'Speichern erneut versuchen';
     message('Die Fahrt konnte nicht gespeichert werden. Prüfe den freien Browserspeicher und versuche es erneut.');
-    updateMetrics();
+    updateControls();
     return;
   }
   lastTrip = active;
   active = null;
   checkpoint();
-  status('GPS bereit');
+  project.value = '';
+  status(lastTrip.visit ? 'GPS pausiert' : 'GPS bereit');
   const detail = lastTrip.segments ? tripGpsStatus(lastTrip) : 'Für eine Streckenberechnung fehlen GPS-Daten';
   message(detail === 'Erfasst' ? 'Fahrt gespeichert.' : 'Fahrt gespeichert. ' + detail + '.');
-  updateControls();
   renderHistory();
+  updateControls();
 }
 function makeCell(label, value) {
   const cell = document.createElement('div');
@@ -394,6 +465,13 @@ function deleteTrip(event) {
 }
 function renderHistory() {
   const trips = read(localStorage, historyKey, []);
+  const visit = trips.find(isOpenVisit);
+  const visitChanged = openVisit?.id !== visit?.id || openVisit?.project !== visit?.project;
+  openVisit = visit;
+  if (visitChanged && !active) {
+    status(openVisit ? 'GPS pausiert' : 'GPS bereit');
+    updateControls();
+  }
   if (lastTrip && !trips.some(trip => trip.id === lastTrip.id)) {
     lastTrip = null;
     if (!active) {
@@ -422,6 +500,20 @@ function renderHistory() {
       makeCell('Abfahrt', time.format(trip.start)),
       makeCell('Ankunft', time.format(trip.end)),
       makeCell('Strecke', trip.segments ? number.format(trip.meters / 1000) + ' km' : 'Nicht erfasst'));
+    const previous = trip.previousTripId && trips.find(item => item.id === trip.previousTripId);
+    if (previous || trip.visit) {
+      const visitSummary = document.createElement('div');
+      visitSummary.className = 'visit-summary';
+      if (previous) visitSummary.append(makeCell('Weiterfahrt von', previous.project));
+      if (trip.visit) {
+        const period = dateTime.format(trip.end);
+        const end = trip.visit.end;
+        const summary = end == null ? period + ' · läuft'
+          : period + ' bis ' + dateTime.format(end) + ' · ' + duration(end - trip.end);
+        visitSummary.append(makeCell('Termin vor Ort', summary));
+      }
+      row.append(visitSummary);
+    }
     const edit = document.createElement('button');
     edit.type = 'button';
     edit.className = 'secondary';
@@ -541,17 +633,24 @@ $('export').addEventListener('click', () => {
   const trips = read(localStorage, historyKey, []);
   const rows = [tripHeaders];
   for (const trip of trips) {
+    const visitEnd = trip.visit?.end;
     rows.push([trip.project, dateTime.format(trip.start), dateTime.format(trip.end),
       trip.segments ? (trip.meters / 1000).toFixed(1).replace('.', ',') : '',
-      duration(trip.end - trip.start), tripGpsStatus(trip)]);
+      duration(trip.end - trip.start), tripGpsStatus(trip),
+      visitEnd == null ? '' : dateTime.format(visitEnd),
+      visitEnd == null ? '' : duration(visitEnd - trip.end)]);
   }
   const file = new Blob(['\uFEFF' + rows.map(row => row.map(csvCell).join(';')).join('\r\n')], { type: 'text/csv;charset=utf-8' });
   downloadExport(file, 'cruiser-reiseabrechnung.csv');
 });
 $('trip-form').addEventListener('submit', event => {
   event.preventDefault();
-  if (active) stopTrip();
+  if (active) stopTrip(true);
   else startTrip();
+});
+$('finish').addEventListener('click', () => {
+  if (active) stopTrip(false);
+  else if (openVisit) finishVisit();
 });
 project.addEventListener('input', () => project.setCustomValidity(''));
 $('edit-form').addEventListener('submit', saveProjectName);
@@ -579,11 +678,19 @@ setInterval(() => {
 $('today').textContent = new Intl.DateTimeFormat('de-DE', { dateStyle: 'full' }).format(new Date());
 if (active) {
   project.value = active.project;
+  if (active.previousTripId && openVisit?.id === active.previousTripId) {
+    try {
+      saveVisitEnd(active.previousTripId, active.start);
+    } catch {
+      message('Der vorherige Termin konnte nicht gespeichert werden.');
+    }
+  }
   if (!active.end && navigator.geolocation) {
     active.interrupted = true;
     watchTrip();
   }
 }
+if (!active && openVisit) status('GPS pausiert');
 updateControls();
 if (active?.end) {
   $('action-text').textContent = 'Speichern erneut versuchen';

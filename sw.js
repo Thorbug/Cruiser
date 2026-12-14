@@ -1,12 +1,12 @@
 'use strict';
 
 const cachePrefix = 'cruiser-offline:' + self.registration.scope + ':';
-const cacheName = cachePrefix + 'route-1';
+const cacheName = cachePrefix + 'day-1';
 const indexURL = new URL('./index.html', self.registration.scope).href;
 const offlineAssets = new Set([
-  './index.html', './style.css?v=route-1', './vendor/leaflet.css',
-  './vendor/leaflet.js', './xlsx.js?v=route-1', './route-map.js?v=route-1',
-  './app.js?v=route-1', './manifest.webmanifest'
+  './index.html', './style.css?v=day-1', './vendor/leaflet.css',
+  './vendor/leaflet.js', './xlsx.js?v=day-1', './route-map.js?v=day-1',
+  './app.js?v=day-1', './manifest.webmanifest'
 ].map(path => new URL(path, self.registration.scope).href));
 
 self.addEventListener('install', event => {

@@ -5,7 +5,7 @@ const spreadsheetNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main
 const officeRelationshipNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const packageNs = 'http://schemas.openxmlformats.org/package/2006';
 const excelDayMs = 86400000;
-const tripHeaders = ['Projekt', 'Abfahrt', 'Ankunft', 'Kilometer', 'Fahrtdauer', 'GPS-Status'];
+const tripHeaders = ['Projekt', 'Abfahrt', 'Ankunft', 'Kilometer', 'Fahrtdauer', 'GPS-Status', 'Terminende', 'Zeit vor Ort'];
 
 function zipChecksum(bytes) {
   let checksum = 0xffffffff;
@@ -95,9 +95,12 @@ function createTripWorkbook(trips) {
   const rows = [excelRow(tripHeaders, 1)];
   trips.forEach((trip, index) => {
     const kilometers = trip.segments ? Number((trip.meters / 1000).toFixed(1)) : null;
-    const elapsed = Math.max(0, Math.floor((trip.end - trip.start) / 1000)) / 86400;
+    const elapsed = excelDuration(trip.end - trip.start);
+    const visitEnd = trip.visit?.end;
     rows.push(excelRow([trip.project, excelWallTime(trip.start), excelWallTime(trip.end),
-      kilometers, elapsed, tripGpsStatus(trip)], index + 2, [0, 1, 1, 2, 3]));
+      kilometers, elapsed, tripGpsStatus(trip),
+      visitEnd == null ? null : excelWallTime(visitEnd),
+      visitEnd == null ? null : excelDuration(visitEnd - trip.end)], index + 2, [0, 1, 1, 2, 3, 0, 1, 3]));
   });
 
   return spreadsheetZip({
@@ -133,8 +136,13 @@ function createTripWorkbook(trips) {
     </styleSheet>`,
     'xl/worksheets/sheet1.xml': `<worksheet xmlns="${spreadsheetNs}">
       <cols><col min="1" max="1" width="36" customWidth="1"/><col min="2" max="3" width="22" customWidth="1"/>
-      <col min="4" max="5" width="17" customWidth="1"/><col min="6" max="6" width="42" customWidth="1"/></cols>
-      <sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:F${rows.length}"/>
+      <col min="4" max="5" width="17" customWidth="1"/><col min="6" max="6" width="42" customWidth="1"/>
+      <col min="7" max="8" width="22" customWidth="1"/></cols>
+      <sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:H${rows.length}"/>
     </worksheet>`
   });
+}
+
+function excelDuration(ms) {
+  return Math.max(0, Math.floor(ms / 1000)) / 86400;
 }
